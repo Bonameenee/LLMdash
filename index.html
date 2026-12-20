@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Paddock Dash</title>
+<style>
+  body { font: 14px/1.4 system-ui, sans-serif; background: #111; color: #ddd; margin: 0; padding: 16px; }
+  h1 { font-size: 18px; margin: 0 0 12px; } h1 small { color: #777; font-weight: normal; }
+  h2 { font-size: 14px; margin: 0 0 8px; color: #aaa; text-transform: uppercase; letter-spacing: .05em; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin-bottom: 12px; }
+  .card { background: #1b1b1b; border: 1px solid #2a2a2a; border-radius: 6px; padding: 12px; }
+  .ok { color: #5c5; } .ko { color: #e55; } .mid { color: #db4; } .dim { color: #777; }
+  table { width: 100%; border-collapse: collapse; } td, th { text-align: left; padding: 4px 6px; border-bottom: 1px solid #2a2a2a; vertical-align: top; }
+  pre { background: #0a0a0a; padding: 8px; overflow: auto; max-height: 420px; margin: 0; font-size: 12px; white-space: pre-wrap; }
+  details pre { max-height: 240px; }
+  label { color: #999; font-size: 12px; }
+</style>
+</head>
+<body>
+<h1>Paddock Dash <small>v__VERSION__ · <span id="upd">-</span></small></h1>
+
+<div class="grid">
+  <div class="card"><h2>Agente</h2><div id="agent">-</div></div>
+  <div class="card"><h2>LM Studio</h2><div id="lm">-</div></div>
+  <div class="card"><h2>Runner GitHub</h2><div id="runner">-</div></div>
+  <div class="card"><h2>Container</h2><div id="sys">-</div></div>
+</div>
+
+<div class="card" style="margin-bottom:12px">
+  <h2>aider.log <span class="dim" id="logmeta"></span></h2>
+  <label><input type="checkbox" id="follow" checked> segui la fine</label>
+  <pre id="log">-</pre>
+</div>
+
+<div class="card">
+  <h2>Storico run (ultime 20)</h2>
+  <div id="hist">-</div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const gb = (b) => b == null ? '?' : (b / 1073741824).toFixed(1) + ' GB';
+const dur = (s) => { s = Math.round(s); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60); return (h ? h + 'h ' : '') + m + 'm ' + (s % 60) + 's'; };
+const when = (ms) => new Date(ms).toLocaleString('it-IT');
+
+async function get(p) { const r = await fetch(p, { cache: 'no-store' }); if (!r.ok) throw new Error(p + ' HTTP ' + r.status); return r.json(); }
+
+async function status() {
+  const s = await get('/api/status');
+  $('upd').textContent = 'aggiornato ' + new Date(s.now).toLocaleTimeString('it-IT');
+
+  $('agent').innerHTML = s.agent.length
+    ? '<div class="mid">Run in corso</div><table>' + s.agent.map((p) => `<tr><td>${p.pid}</td><td>${dur(p.seconds)}</td><td class="dim">${esc(p.cmd)}</td></tr>`).join('') + '</table>'
+    : '<div class="ok">Inattivo</div>';
+
+  const lm = s.lmstudio;
+  $('lm').innerHTML = lm.ok
+    ? `<div class="ok">Raggiungibile (${lm.ms} ms)</div><table>` + lm.models.map((m) => `<tr><td>${esc(m.id)}</td><td class="${m.state === 'loaded' ? 'ok' : 'dim'}">${esc(m.state || '')}</td></tr>`).join('') + '</table>'
+    : `<div class="ko">Non raggiungibile</div><div class="dim">${esc(lm.error)}</div>`;
+
+  $('runner').innerHTML = s.runner.length
+    ? '<table>' + s.runner.map((u) => `<tr><td class="${u.active === 'active' ? 'ok' : 'ko'}">${esc(u.active)} ${esc(u.sub || '')}</td><td class="dim">${esc(u.unit)}</td></tr>`).join('') + '</table>'
+    : '<div class="ko">Nessun servizio actions.runner trovato</div>';
+
+  const y = s.system, memUsed = y.memTotal - y.memFree, diskUsed = y.diskTotal - y.diskFree;
+  $('sys').innerHTML = `<table>
+    <tr><td>Host</td><td>${esc(y.hostname)}</td></tr>
+    <tr><td>Uptime</td><td>${dur(y.uptime)}</td></tr>
+    <tr><td>Load</td><td>${y.load.map((l) => l.toFixed(2)).join(' / ')} <span class="dim">(${y.cpus} CPU)</span></td></tr>
+    <tr><td>RAM</td><td>${gb(memUsed)} / ${gb(y.memTotal)}</td></tr>
+    <tr><td>Disco /</td><td>${gb(diskUsed)} / ${gb(y.diskTotal)}</td></tr></table>`;
+}
+
+async function log() {
+  const l = await get('/api/log');
+  $('logmeta').textContent = l.exists ? `· ${(l.size / 1024).toFixed(0)} KB · modificato ${when(l.mtime)}` : '· file assente (nessuna run in corso o già pulito)';
+  const pre = $('log');
+  pre.textContent = l.text || '-';
+  if ($('follow').checked) pre.scrollTop = pre.scrollHeight;
+}
+
+async function hist() {
+  const h = await get('/api/history');
+  if (!h.length) { $('hist').innerHTML = '<span class="dim">Nessuna run in /home/runner/agent-history</span>'; return; }
+  $('hist').innerHTML = h.map((r) => {
+    const res = r.result || {};
+    const flag = res.ok === true || res.success === true ? '<span class="ok">ok</span>'
+      : res.ok === false || res.success === false ? '<span class="ko">fallita</span>' : '<span class="dim">?</span>';
+    return `<details><summary>${flag} ${esc(r.name)} <span class="dim">· ${when(r.mtime)}</span></summary>
+      <pre>${r.result ? esc(JSON.stringify(r.result, null, 2)) : 'result.json assente o non valido'}</pre></details>`;
+  }).join('');
+}
+
+function loop(fn, ms) { const tick = () => fn().catch((e) => console.error(e)).finally(() => setTimeout(tick, ms)); tick(); }
+loop(status, 5000);
+loop(log, 3000);
+loop(hist, 30000);
+</script>
+</body>
+</html>

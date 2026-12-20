@@ -1,0 +1,16 @@
+[Unit]
+Description=Paddock Dash (dashboard agente)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=runner
+Group=runner
+EnvironmentFile=/etc/paddock-dash.env
+ExecStart=/usr/bin/node /opt/paddock-dash/server.mjs
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
