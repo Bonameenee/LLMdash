@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// LLM-dash v0.4.0 - dashboard per il runner dell'agente.
+// LLM-dash v0.5.0 - dashboard per il runner dell'agente.
 // Nessuna dipendenza: solo moduli integrati di Node (>= 18).
 import http from 'node:http';
 import fs from 'node:fs/promises';
@@ -9,7 +9,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
-const VERSION = '0.4.0';
+const VERSION = '0.5.0';
 
 const PORT = Number(process.env.DASH_PORT) || 8081;
 const HOST = process.env.DASH_HOST || '0.0.0.0';
