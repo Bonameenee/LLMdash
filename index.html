@@ -109,6 +109,21 @@
   .act { min-height: 36px; padding: 0 10px; border: 0; border-radius: 6px; font-size: 7px; background: var(--ok); color: var(--crt); white-space: nowrap; }
   .act.alt { background: var(--btn); color: #fff; }
   .lock { font-size: 11px; color: var(--ko); max-width: 110px; text-align: right; }
+
+  .rtabs { display: flex; gap: 6px; }
+  .rtab { flex: 1; min-height: 38px; border: 2px solid var(--grey); border-radius: 6px; background: transparent; color: var(--muted); font-size: 8px; }
+  .rtab[aria-selected="true"] { background: var(--amber); border-color: var(--amber); color: #1a1920; }
+  .rpane[hidden] { display: none !important; }
+  .tag.ok { background: #2d5a3c; color: var(--phos); } .tag.ko { background: var(--ko); color: #1a1920; } .tag.run { background: var(--warn); color: #1a1920; }
+  .tag.draft { background: #6a6672; } .tag.verdict { background: #9fc4ff; color: #1a1920; }
+  .tag.vmerge { background: var(--ok); color: #1a1920; } .tag.vfix { background: var(--warn); color: #1a1920; } .tag.vno { background: var(--ko); color: #1a1920; }
+  .lvl.pr .acts { grid-column: 1 / -1; grid-row: auto; flex-direction: row; flex-wrap: wrap; }
+  .lvl.pr .acts .act { flex: 1; }
+  .act.merge { background: var(--amber); color: #1a1920; }
+  .meta2 { grid-column: 1; font-size: 11px; color: var(--muted); word-break: break-all; }
+  .runrow { display: grid; grid-template-columns: 104px minmax(0, 1fr) auto; gap: 10px; padding: 7px 0; border-bottom: 1px solid #1f3b29; font-size: 12px; align-items: baseline; }
+  .runrow:last-child { border-bottom: 0; }
+  .runrow a { color: var(--phos); text-decoration: none; } .runrow a:hover { text-decoration: underline; }
 </style>
 </head>
 <body>
@@ -134,6 +149,10 @@
 
   <section class="panel levels" aria-label="Selezione livello">
     <h2 class="px h2" style="color:var(--amber)">SELEZIONE LIVELLO</h2>
+    <div class="rtabs" role="tablist">
+      <button class="rtab px" role="tab" data-r="issues" aria-selected="true" type="button">ISSUE</button>
+      <button class="rtab px" role="tab" data-r="prs" aria-selected="false" type="button">PR <span id="prcount"></span></button>
+    </div>
     <div class="filters">
       <select id="repo" aria-label="Progetto"></select>
       <select id="mile" aria-label="Tappa"><option value="">tutte le tappe</option></select>
@@ -142,7 +161,8 @@
       <button class="act alt px" id="reload" type="button" style="justify-self:end">RICARICA</button>
     </div>
     <div class="note" id="lvlmsg">-</div>
-    <div class="issues fill" id="issues"></div>
+    <div class="issues fill rpane" id="issues"></div>
+    <div class="issues fill rpane" id="prs" hidden></div>
   </section>
 
   <section class="panel tv" aria-label="Schermo">
@@ -158,12 +178,14 @@
         <div class="tabs" role="tablist">
           <button class="tab px" role="tab" aria-selected="true" data-tab="log" type="button">LOG</button>
           <button class="tab px" role="tab" aria-selected="false" data-tab="hist" type="button">STORICO</button>
+          <button class="tab px" role="tab" aria-selected="false" data-tab="actions" type="button">ACTIONS</button>
           <button class="tab px" role="tab" aria-selected="false" data-tab="updates" type="button">AGGIORNAMENTI</button>
         </div>
         <label class="f" id="followwrap"><input type="checkbox" id="follow" checked> segui la fine</label>
       </div>
       <div class="tabbody fill" id="tab-log"><span class="small dim" id="logh">-</span><pre id="log">-</pre></div>
       <div class="tabbody fill" id="tab-hist" hidden><div class="list" id="hist">-</div></div>
+      <div class="tabbody fill" id="tab-actions" hidden><div class="list" id="runs">-</div></div>
       <div class="tabbody fill" id="tab-updates" hidden><pre id="updlog">-</pre></div>
     </div>
   </section>
@@ -182,7 +204,7 @@ async function get(p) { const r = await fetch(p, { cache: 'no-store' }); if (!r.
 // ---------- tab dello schermo ----------
 function showTab(name) {
   document.querySelectorAll('.tab').forEach((t) => t.setAttribute('aria-selected', String(t.dataset.tab === name)));
-  ['log', 'hist', 'updates'].forEach((n) => { $('tab-' + n).hidden = n !== name; });
+  ['log', 'hist', 'actions', 'updates'].forEach((n) => { $('tab-' + n).hidden = n !== name; });
   $('followwrap').style.visibility = name === 'log' ? 'visible' : 'hidden';
   store.set('llmdash-tab', name);
 }
@@ -288,15 +310,81 @@ $('updbtn').onclick = async () => {
 };
 
 // ---------- selezione livello (issue) ----------
-let repos = [], issueList = [], busy = false;
+let repos = [], issueList = [], prList = [], busy = false, allowMerge = false, rpane = store.get('llmdash-rpane') || 'issues';
 async function loadProjects() {
   const p = await get('/api/projects');
-  repos = p.repos;
+  repos = p.repos; allowMerge = p.allowMerge;
   const saved = store.get('llmdash-repo');
   $('repo').innerHTML = repos.map((r) => `<option value="${esc(r)}">${esc(r.split('/')[1])}</option>`).join('');
   if (saved && repos.includes(saved)) $('repo').value = saved;
   if (!p.token) $('lvlmsg').textContent = 'GITHUB_TOKEN non impostato: posso solo mostrare le issue.';
-  await loadIssues();
+  await Promise.all([loadIssues(), loadPrs()]);
+}
+function showPane(name) {
+  rpane = name; store.set('llmdash-rpane', name);
+  document.querySelectorAll('.rtab').forEach((t) => t.setAttribute('aria-selected', String(t.dataset.r === name)));
+  $('issues').hidden = name !== 'issues'; $('prs').hidden = name !== 'prs';
+  document.querySelector('.filters').style.display = name === 'issues' ? '' : 'none';
+  renderIssues(); renderPrs();
+}
+document.querySelectorAll('.rtab').forEach((t) => t.onclick = () => showPane(t.dataset.r));
+
+async function loadPrs(force) {
+  const repo = $('repo').value;
+  if (!repo) return;
+  try { prList = await get('/api/prs?repo=' + encodeURIComponent(repo) + (force ? '&force=1' : '')); renderPrs(); }
+  catch (e) { prList = []; $('prs').innerHTML = `<span class="note">Errore PR: ${esc(e.message)}</span>`; }
+}
+const CHECK = { success: ['ok', 'CI OK'], failure: ['ko', 'CI KO'], running: ['run', 'CI IN CORSO'], none: ['', 'NO CI'], unknown: ['', 'CI ?'] };
+const VERD = { merge: ['vmerge', 'REVIEW: MERGE'], 'fix-first': ['vfix', 'REVIEW: FIX FIRST'], 'do-not-merge': ['vno', 'REVIEW: DO NOT MERGE'], unknown: ['verdict', 'REVIEW: ?'] };
+function renderPrs() {
+  $('prcount').textContent = prList.length ? '(' + prList.length + ')' : '';
+  if (rpane !== 'prs') return;
+  if (!busy) $('lvlmsg').textContent = `${prList.length} PR aperte` + (allowMerge ? ' · merge attivo' : ' · merge disattivato');
+  $('prs').innerHTML = prList.length ? prList.map((p) => {
+    const ck = CHECK[p.checks] || CHECK.unknown;
+    const vd = p.review ? (VERD[p.review.verdict] || VERD.unknown) : null;
+    const tags = [p.draft ? '<span class="tag draft">BOZZA</span>' : '', `<span class="tag ${ck[0]}">${ck[1]}</span>`,
+      vd ? `<a class="tag ${vd[0]}" href="${esc(p.review.url)}" target="_blank" rel="noopener" style="text-decoration:none">${vd[1]}</a>` : '<span class="tag">NO REVIEW</span>',
+      ...p.labels.map((l) => `<span class="tag ${l === 'agent-failed' ? 'ko' : ''}">${esc(l)}</span>`)].join('');
+    const canMerge = allowMerge && !p.draft && p.checks === 'success' && !p.labels.includes('agent-failed');
+    const acts = `<button class="act px" data-n="${p.number}" data-l="claude-review" type="button">REVIEW</button>
+      <button class="act alt px" data-n="${p.number}" data-l="agent-fix" type="button">FIX PC</button>
+      <button class="act alt px" data-n="${p.number}" data-l="claude-fix" type="button">FIX CLAUDE</button>`
+      + (allowMerge ? `<button class="act merge px" data-merge="${p.number}" type="button"${canMerge ? '' : ' disabled title="servono PR pronta e CI verde"'}>MERGE</button>` : '');
+    return `<div class="lvl pr"><span class="t" style="grid-column:1/-1"><a href="${esc(p.url)}" target="_blank" rel="noopener"><span class="num">#${p.number}</span> ${esc(p.title)}</a></span>
+      <div class="tags" style="grid-column:1/-1">${tags}</div><div class="meta2" style="grid-column:1/-1">${esc(p.branch)}</div><div class="acts">${acts}</div></div>`;
+  }).join('') : '<span class="note">Nessuna PR aperta.</span>';
+  $('prs').querySelectorAll('.act[data-l]').forEach((b) => b.onclick = () => label(+b.dataset.n, 'restart', b.dataset.l, 'pr'));
+  $('prs').querySelectorAll('.act[data-merge]').forEach((b) => b.onclick = () => merge(+b.dataset.merge));
+}
+async function merge(number) {
+  const p = prList.find((x) => x.number === number);
+  const typed = prompt(`MERGE di #${number} ${p ? p.title : ''} su main: Cloudflare pubblica in produzione.\nScrivi il numero della PR per confermare:`);
+  if (typed === null) return;
+  if (typed.trim().replace('#', '') !== String(number)) { $('lvlmsg').textContent = 'Numero diverso: merge annullato.'; return; }
+  busy = true; $('lvlmsg').textContent = 'Controllo la PR e faccio il merge...';
+  document.querySelectorAll('.act').forEach((b) => b.disabled = true);
+  try {
+    const r = await fetch('/api/merge', { method: 'POST', headers: { 'X-Dash': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ repo: $('repo').value, number }) });
+    const j = await r.json().catch(() => ({}));
+    busy = false;
+    await Promise.all([loadPrs(true), loadIssues(true)]);
+    $('lvlmsg').textContent = r.ok ? `#${number} mergiata. Cloudflare sta pubblicando.` : 'Merge rifiutato: ' + (j.error || r.status);
+  } catch (e) { busy = false; $('lvlmsg').textContent = 'Errore: ' + e.message; renderPrs(); }
+  document.querySelectorAll('.act').forEach((b) => b.disabled = false); renderPrs();
+}
+
+async function loadRuns() {
+  const repo = $('repo').value;
+  if (!repo || $('tab-actions').hidden) return;
+  try {
+    const rs = await get('/api/runs?repo=' + encodeURIComponent(repo));
+    $('runs').innerHTML = rs.length ? rs.map((r) => {
+      const st = r.status !== 'completed' ? ['warn', r.status.toUpperCase()] : r.conclusion === 'success' ? ['ok', 'OK'] : r.conclusion === 'skipped' ? ['dim', 'SKIP'] : ['ko', (r.conclusion || '?').toUpperCase()];
+      return `<div class="runrow"><b class="${st[0]}">${esc(st[1])}</b><span><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.name)} #${r.number}</a> <span class="dim">· ${esc(r.title)} · ${esc(r.branch)} · ${esc(r.event)}</span></span><span class="dim">${when(Date.parse(r.created))}</span></div>`;
+    }).join('') : '<div class="small dim" style="padding:8px 0">Nessuna esecuzione</div>';
+  } catch (e) { $('runs').innerHTML = `<div class="small ko" style="padding:8px 0">${esc(e.message)}</div>`; }
 }
 async function loadIssues(force) {
   const repo = $('repo').value;
@@ -314,6 +402,7 @@ function renderIssues() {
   const list = issueList.filter((i) => (!road || i.labels.includes('roadmap')) && (!mile || i.labels.includes(mile))
     && (!q || i.title.toLowerCase().includes(q) || String(i.number) === q.replace('#', '')))
     .sort((a, b) => (b.labels.includes('agent') - a.labels.includes('agent')) || a.title.localeCompare(b.title, 'it', { numeric: true }));
+  if (rpane !== 'issues') return;
   const running = issueList.filter((i) => i.labels.includes('agent')).length;
   if (!busy) $('lvlmsg').textContent = `${list.length} issue · ${running} con agent · una run alla volta`;
   $('issues').innerHTML = list.length ? list.map((i) => {
@@ -325,28 +414,32 @@ function renderIssues() {
     return `<div class="lvl${has ? ' on' : ''}"><span class="t"><a href="${esc(i.url)}" target="_blank" rel="noopener"><span class="num">#${i.number}</span> ${esc(i.title)}</a></span>
       <div class="acts">${acts}</div><div class="tags">${tags}</div></div>`;
   }).join('') : '<span class="note">Nessuna issue con questi filtri.</span>';
-  $('issues').querySelectorAll('.act[data-a]').forEach((b) => b.onclick = () => label(+b.dataset.n, b.dataset.a));
+  $('issues').querySelectorAll('.act[data-a]').forEach((b) => b.onclick = () => label(+b.dataset.n, b.dataset.a, 'agent', 'issue'));
 }
-async function label(number, action) {
-  const i = issueList.find((x) => x.number === number);
-  const what = { add: 'Metto la label agent e parte l\'agente', restart: 'Tolgo e rimetto la label agent: l\'agente riparte', remove: 'Tolgo la label agent' }[action];
+const PRWHAT = { 'claude-review': 'Faccio partire la review di Claude', 'agent-fix': 'Faccio partire la correzione sul PC (agent-fix)', 'claude-fix': 'Faccio partire i ritocchi di Claude (claude-fix)' };
+async function label(number, action, lbl, kind) {
+  const i = (kind === 'pr' ? prList : issueList).find((x) => x.number === number);
+  const what = kind === 'pr' ? PRWHAT[lbl]
+    : { add: 'Metto la label agent e parte l\'agente', restart: 'Tolgo e rimetto la label agent: l\'agente riparte', remove: 'Tolgo la label agent' }[action];
   if (!confirm(`${what} su #${number} ${i ? i.title : ''}?`)) return;
   busy = true; $('lvlmsg').textContent = 'Parlo con GitHub...';
   document.querySelectorAll('.act[data-a]').forEach((b) => b.disabled = true);
   try {
     const r = await fetch('/api/label', { method: 'POST', headers: { 'X-Dash': '1', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ repo: $('repo').value, number, label: 'agent', action }) });
+      body: JSON.stringify({ repo: $('repo').value, number, label: lbl, action, kind }) });
     const j = await r.json().catch(() => ({}));
     busy = false;
-    await loadIssues(true);
+    await Promise.all([loadIssues(true), loadPrs(true)]);
     $('lvlmsg').textContent = r.ok ? `Fatto su #${number}. Segui la run nel LOG.` : 'Errore: ' + (j.error || r.status);
   } catch (e) { busy = false; $('lvlmsg').textContent = 'Errore: ' + e.message; renderIssues(); }
 }
-$('repo').onchange = () => { store.set('llmdash-repo', $('repo').value); $('mile').value = ''; loadIssues(); };
+$('repo').onchange = () => { store.set('llmdash-repo', $('repo').value); $('mile').value = ''; loadIssues(); loadPrs(); loadRuns(); };
 $('mile').onchange = renderIssues; $('q').oninput = renderIssues; $('onlyroad').onchange = renderIssues;
-$('reload').onclick = () => loadIssues(true);
-loadProjects().catch((e) => { $('lvlmsg').textContent = 'Errore: ' + e.message; });
-setInterval(() => { if (!busy) loadIssues().catch(() => {}); }, 60000);
+$('reload').onclick = () => { loadIssues(true); loadPrs(true); };
+loadProjects().then(() => { showPane(rpane); loadRuns(); }).catch((e) => { $('lvlmsg').textContent = 'Errore: ' + e.message; });
+setInterval(() => { if (!busy) { loadIssues().catch(() => {}); loadPrs().catch(() => {}); } }, 30000);
+document.querySelector('[data-tab="actions"]').addEventListener('click', loadRuns);
+setInterval(loadRuns, 15000);
 
 function loop(fn, ms) { const tick = () => fn().catch((e) => console.error(e)).finally(() => setTimeout(tick, ms)); tick(); }
 loop(status, 5000);

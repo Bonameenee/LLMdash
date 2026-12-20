@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// LLM-dash v0.5.0 - dashboard per il runner dell'agente.
+// LLM-dash v0.6.0 - dashboard per il runner dell'agente.
 // Nessuna dipendenza: solo moduli integrati di Node (>= 18).
 import http from 'node:http';
 import fs from 'node:fs/promises';
@@ -9,7 +9,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
-const VERSION = '0.5.0';
+const VERSION = '0.6.0';
 
 const PORT = Number(process.env.DASH_PORT) || 8081;
 const HOST = process.env.DASH_HOST || '0.0.0.0';
@@ -26,8 +26,11 @@ const STATE = process.env.DASH_STATE || '/var/lib/llm-dash';
 const REPOS = (process.env.DASH_REPOS || 'Bonameenee/paddock-draft').split(',').map((r) => r.trim()).filter(Boolean);
 const GH_TOKEN = process.env.GITHUB_TOKEN || '';
 const GH_API = process.env.GITHUB_API || 'https://api.github.com';
-// Le uniche label che la dashboard può mettere o togliere.
-const LABELS = ['agent'];
+// Le uniche label che la dashboard può mettere o togliere, per tipo di oggetto.
+const LABELS = { issue: ['agent'], pr: ['claude-review', 'agent-fix', 'claude-fix'] };
+// Merge dalla dashboard: spento di default, serve anche Contents in scrittura sul token.
+const ALLOW_MERGE = process.env.DASH_ALLOW_MERGE === '1';
+const MERGE_METHOD = ['merge', 'squash', 'rebase'].includes(process.env.DASH_MERGE_METHOD) ? process.env.DASH_MERGE_METHOD : 'merge';
 
 if (!PASS) {
   console.error('DASH_PASS non impostata: mi rifiuto di partire senza password.');
@@ -193,15 +196,84 @@ async function issues(repo, force = false) {
   return data;
 }
 
-// action: add | remove | restart (togli e rimetti: il workflow parte solo sull'evento "labeled")
-async function setLabel(repo, number, label, action) {
+// Esecuzioni recenti delle Actions (servono anche per lo stato dei controlli delle PR)
+const runCache = new Map();
+async function runs(repo, force = false) {
+  const c = runCache.get(repo);
+  if (!force && c && Date.now() - c.at < 15000) return c.data;
+  const j = await gh(`/repos/${repo}/actions/runs?per_page=60`);
+  const data = (j.workflow_runs || []).map((r) => ({
+    id: r.id, name: r.name, title: r.display_title, event: r.event, status: r.status, conclusion: r.conclusion,
+    branch: r.head_branch, sha: r.head_sha, number: r.run_number, url: r.html_url, created: r.created_at, updated: r.updated_at,
+  }));
+  runCache.set(repo, { at: Date.now(), data });
+  return data;
+}
+
+// Riassunto dei controlli su un commit: l'ultima esecuzione di ogni workflow conta.
+function checksFor(allRuns, sha) {
+  const latest = new Map();
+  for (const r of allRuns.filter((x) => x.sha === sha)) if (!latest.has(r.name)) latest.set(r.name, r);
+  const list = [...latest.values()];
+  if (!list.length) return { state: 'none', list };
+  if (list.some((r) => r.status !== 'completed')) return { state: 'running', list };
+  if (list.some((r) => !['success', 'skipped', 'neutral'].includes(r.conclusion))) return { state: 'failure', list };
+  return { state: 'success', list };
+}
+
+function verdictOf(body) {
+  const t = (body || '').toLowerCase();
+  if (/do not merge/.test(t)) return 'do-not-merge';
+  if (/fix first/.test(t)) return 'fix-first';
+  if (/\bmerge\b/.test(t)) return 'merge';
+  return 'unknown';
+}
+
+const prCache = new Map();
+async function prs(repo, force = false) {
+  const c = prCache.get(repo);
+  if (!force && c && Date.now() - c.at < 30000) return c.data;
+  const [list, allRuns] = await Promise.all([gh(`/repos/${repo}/pulls?state=open&per_page=50`), runs(repo, force).catch(() => null)]);
+  const data = await Promise.all(list.map(async (p) => {
+    let review = null;
+    try {
+      const comments = await gh(`/repos/${repo}/issues/${p.number}/comments?per_page=100`);
+      const last = comments.filter((cm) => cm.user && cm.user.type === 'Bot' && /claude/i.test(cm.user.login)).pop();
+      if (last) review = { verdict: verdictOf(last.body), at: last.created_at, url: last.html_url };
+    } catch { /* commenti non leggibili: niente verdetto */ }
+    return {
+      number: p.number, title: p.title, url: p.html_url, draft: p.draft, branch: p.head.ref, sha: p.head.sha,
+      labels: p.labels.map((l) => l.name), author: p.user && p.user.login, updated: p.updated_at,
+      checks: allRuns ? checksFor(allRuns, p.head.sha).state : 'unknown', review,
+    };
+  }));
+  prCache.set(repo, { at: Date.now(), data });
+  return data;
+}
+
+async function mergePr(repo, number) {
+  let pr = await gh(`/repos/${repo}/pulls/${number}`);
+  if (pr.mergeable === null) { await new Promise((r) => setTimeout(r, 2000)); pr = await gh(`/repos/${repo}/pulls/${number}`); }
+  if (pr.state !== 'open') throw new Error('PR non aperta');
+  if (pr.draft) throw new Error('PR in bozza');
+  if (pr.mergeable !== true) throw new Error('PR non mergeable (conflitti o stato non calcolato): allineala con main');
+  if (pr.labels.some((l) => l.name === 'agent-failed')) throw new Error('PR con agent-failed');
+  const ck = checksFor(await runs(repo, true), pr.head.sha);
+  if (ck.state !== 'success') throw new Error(`controlli non verdi (${ck.state})`);
+  await gh(`/repos/${repo}/pulls/${number}/merge`, { method: 'PUT', body: JSON.stringify({ merge_method: MERGE_METHOD, sha: pr.head.sha }) });
+  prCache.delete(repo); issueCache.delete(repo); runCache.delete(repo);
+}
+
+// kind: issue | pr. action: add | remove | restart (togli e rimetti: i workflow partono solo sull'evento "labeled")
+async function setLabel(repo, number, label, action, kind) {
   const base = `/repos/${repo}/issues/${number}/labels`;
   if (action !== 'remove') {
     const issue = await gh(`/repos/${repo}/issues/${number}`);
     const names = issue.labels.map((l) => (typeof l === 'string' ? l : l.name));
-    if (issue.pull_request) throw new Error('è una PR, non una issue');
-    if (issue.state !== 'open') throw new Error('issue chiusa');
-    if (names.includes('protected')) throw new Error('issue protected: non è per l\'agente');
+    if (kind === 'issue' && issue.pull_request) throw new Error('è una PR, non una issue');
+    if (kind === 'pr' && !issue.pull_request) throw new Error('è una issue, non una PR');
+    if (issue.state !== 'open') throw new Error('chiusa');
+    if (kind === 'issue' && names.includes('protected')) throw new Error('issue protected: non è per l\'agente');
   }
   if (action === 'remove' || action === 'restart') {
     await gh(`${base}/${encodeURIComponent(label)}`, { method: 'DELETE' }).catch((e) => { if (!/404/.test(e.message)) throw e; });
@@ -209,7 +281,7 @@ async function setLabel(repo, number, label, action) {
   if (action === 'add' || action === 'restart') {
     await gh(base, { method: 'POST', body: JSON.stringify({ labels: [label] }) });
   }
-  issueCache.delete(repo);
+  issueCache.delete(repo); prCache.delete(repo);
 }
 
 async function readJson(req, max = 4096) {
@@ -239,16 +311,32 @@ http.createServer(async (req, res) => {
     }
     if (url.pathname === '/api/label' && req.method === 'POST') {
       if (req.headers['x-dash'] !== '1') return send(res, 403, { error: 'header mancante' });
-      const { repo, number, label, action } = await readJson(req);
+      const { repo, number, label, action, kind = 'issue' } = await readJson(req);
       if (!REPOS.includes(repo)) return send(res, 400, { error: 'progetto non in DASH_REPOS' });
-      if (!Number.isInteger(number) || number < 1) return send(res, 400, { error: 'numero issue non valido' });
-      if (!LABELS.includes(label)) return send(res, 400, { error: 'label non ammessa' });
+      if (!Number.isInteger(number) || number < 1) return send(res, 400, { error: 'numero non valido' });
+      if (!LABELS[kind] || !LABELS[kind].includes(label)) return send(res, 400, { error: 'label non ammessa' });
       if (!['add', 'remove', 'restart'].includes(action)) return send(res, 400, { error: 'azione non valida' });
-      try { await setLabel(repo, number, label, action); } catch (e) { return send(res, 409, { error: e.message }); }
+      try { await setLabel(repo, number, label, action, kind); } catch (e) { return send(res, 409, { error: e.message }); }
+      return send(res, 200, { ok: true });
+    }
+    if (url.pathname === '/api/merge' && req.method === 'POST') {
+      if (req.headers['x-dash'] !== '1') return send(res, 403, { error: 'header mancante' });
+      if (!ALLOW_MERGE) return send(res, 403, { error: 'merge disattivato (DASH_ALLOW_MERGE)' });
+      const { repo, number } = await readJson(req);
+      if (!REPOS.includes(repo)) return send(res, 400, { error: 'progetto non in DASH_REPOS' });
+      if (!Number.isInteger(number) || number < 1) return send(res, 400, { error: 'numero non valido' });
+      try { await mergePr(repo, number); } catch (e) { return send(res, 409, { error: e.message }); }
       return send(res, 200, { ok: true });
     }
     if (req.method !== 'GET') return send(res, 405, { error: 'metodo non ammesso' });
-    if (url.pathname === '/api/projects') return send(res, 200, { repos: REPOS, token: !!GH_TOKEN });
+    if (url.pathname === '/api/projects') return send(res, 200, { repos: REPOS, token: !!GH_TOKEN, allowMerge: ALLOW_MERGE, mergeMethod: MERGE_METHOD });
+    if (url.pathname === '/api/prs' || url.pathname === '/api/runs') {
+      const repo = url.searchParams.get('repo');
+      if (!REPOS.includes(repo)) return send(res, 400, { error: 'progetto non in DASH_REPOS' });
+      const force = url.searchParams.get('force') === '1';
+      try { return send(res, 200, url.pathname === '/api/prs' ? await prs(repo, force) : (await runs(repo, force)).slice(0, 25)); }
+      catch (e) { return send(res, 502, { error: e.message }); }
+    }
     if (url.pathname === '/api/issues') {
       const repo = url.searchParams.get('repo');
       if (!REPOS.includes(repo)) return send(res, 400, { error: 'progetto non in DASH_REPOS' });
