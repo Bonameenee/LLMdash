@@ -4,86 +4,228 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>LLM-dash</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=IBM+Plex+Mono:wght@400;600&display=swap" rel="stylesheet">
 <style>
-  body { font: 14px/1.4 system-ui, sans-serif; background: #111; color: #ddd; margin: 0; padding: 16px; }
-  h1 { font-size: 18px; margin: 0 0 12px; } h1 small { color: #777; font-weight: normal; }
-  h2 { font-size: 14px; margin: 0 0 8px; color: #aaa; text-transform: uppercase; letter-spacing: .05em; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin-bottom: 12px; }
-  .card { background: #1b1b1b; border: 1px solid #2a2a2a; border-radius: 6px; padding: 12px; }
-  .ok { color: #5c5; } .ko { color: #e55; } .mid { color: #db4; } .dim { color: #777; }
-  table { width: 100%; border-collapse: collapse; } td, th { text-align: left; padding: 4px 6px; border-bottom: 1px solid #2a2a2a; vertical-align: top; }
-  pre { background: #0a0a0a; padding: 8px; overflow: auto; max-height: 420px; margin: 0; font-size: 12px; white-space: pre-wrap; }
-  details pre { max-height: 240px; }
-  label { color: #999; font-size: 12px; }
-  button { background: #2a4; color: #fff; border: 0; border-radius: 4px; padding: 6px 12px; cursor: pointer; } button:disabled { background: #444; cursor: default; }
+  :root { --bg:#24232b; --plastic:#d9d6cf; --plastic-dk:#b8b4ab; --ink:#2a2930; --grey:#55525c; --btn:#8d8996; --btn-dk:#6a6672;
+          --amber:#f2a541; --crt:#0d1712; --crt-dk:#08100c; --phos:#9ff5b6; --phos-dim:#6fbf86; --phos-line:#2d5a3c; --ok:#7cf29a; --ko:#e5736a; --warn:#f2c46b; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 'IBM Plex Mono', monospace; }
+  .px { font-family: 'Press Start 2P', monospace; }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 32px 24px 64px; display: flex; flex-direction: column; gap: 28px; }
+  header { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; }
+  h1 { margin: 0; font-size: 32px; line-height: 1.2; color: #ece9e2; letter-spacing: 2px; }
+  .sub { margin: 6px 0 0; color: #b9b6c4; }
+  .ver { font-size: 10px; color: var(--bg); background: var(--amber); padding: 8px 10px; border-radius: 4px; }
+  button { font: inherit; cursor: pointer; }
+  button:disabled { cursor: default; opacity: .6; }
+
+  /* console */
+  .console { background: var(--plastic); border-radius: 28px 28px 40px 40px; padding: 28px; display: flex; flex-direction: column; gap: 24px;
+             box-shadow: inset 0 -10px 0 var(--plastic-dk), inset 0 4px 0 #ece9e2, 0 12px 0 #15141a; }
+  .top { display: flex; flex-wrap: wrap; align-items: center; gap: 24px; }
+  .side { display: flex; flex-direction: column; align-items: center; gap: 12px; flex: 0 0 auto; min-width: 110px; }
+  .lbl { font-size: 9px; color: var(--grey); }
+  .led { width: 12px; height: 12px; border-radius: 50%; background: #5b2b2b; }
+  .led.on { background: #e5463b; box-shadow: 0 0 8px #e5463b; }
+  .hw { width: 96px; height: 48px; border-radius: 10px; border: 0; background: var(--btn); color: #fff; box-shadow: inset 0 -5px 0 var(--btn-dk); font-size: 9px; }
+  .hw:active:not(:disabled) { box-shadow: inset 0 -2px 0 var(--btn-dk); transform: translateY(2px); }
+  .slotzone { flex: 1 1 520px; min-width: 0; display: flex; flex-direction: column; align-items: center; }
+  .slotup { height: 150px; width: 100%; max-width: 560px; display: flex; align-items: flex-end; justify-content: center; }
+  .slot { width: 100%; max-width: 560px; height: 26px; background: #3a3940; border-radius: 6px; box-shadow: inset 0 6px 0 #1c1b21; }
+  .cart { border-radius: 14px 14px 0 0; padding: 14px 18px 0; box-shadow: inset 0 6px 0 rgba(255,255,255,.18), inset -6px 0 0 rgba(0,0,0,.18); }
+  .cart.big { width: 380px; max-width: 90%; height: 150px; }
+  .label { border-radius: 6px; padding: 12px; color: #1a1920; display: flex; flex-direction: column; justify-content: space-between; gap: 8px; overflow: hidden; }
+  .cart.big .label { height: 100px; }
+  .label .name { font-size: 12px; line-height: 1.45; word-break: break-word; }
+  .label .meta { font-size: 12px; font-weight: 600; }
+  .insert { font-size: 11px; color: var(--btn-dk); padding-bottom: 20px; text-align: center; line-height: 1.7; }
+  @media (prefers-reduced-motion: no-preference) { .blink { animation: blink 1.2s steps(2) infinite; } }
+  @keyframes blink { from { opacity: 1 } to { opacity: .35 } }
+
+  .shelf { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 16px; }
+  .scart { text-align: left; border: 0; border-radius: 10px 10px 4px 4px; padding: 10px 10px 14px; display: flex; flex-direction: column; gap: 10px;
+           box-shadow: inset 0 4px 0 rgba(255,255,255,.18), 0 6px 0 #15141a; outline-offset: 4px; }
+  .scart .label { min-height: 74px; }
+  .scart .label .name { font-size: 10px; }
+  .chip { align-self: flex-start; font-size: 8px; padding: 5px 6px; border-radius: 3px; color: #ece9e2; background: rgba(0,0,0,.28); }
+  .scart.sel { outline: 3px dashed var(--amber); }
+  .scart.loaded .chip { background: var(--amber); color: #1a1920; }
+
+  /* schermo */
+  .tv { background: #15141a; border-radius: 22px; padding: 22px; box-shadow: inset 0 0 0 6px #2f2e36; }
+  .crt { background: var(--crt); border-radius: 14px; padding: 22px; color: var(--phos); display: flex; flex-direction: column; gap: 20px; box-shadow: inset 0 0 40px rgba(124,242,154,.12); }
+  .row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px; }
+  .tile { border: 2px solid var(--phos-line); border-radius: 8px; padding: 14px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .th { font-size: 9px; color: var(--phos-dim); }
+  .big { font-size: 18px; font-weight: 600; }
+  .small { font-size: 13px; word-break: break-word; }
+  .ok { color: var(--ok); } .ko { color: var(--ko); } .warn { color: var(--warn); } .dim { color: var(--phos-dim); }
+  pre { margin: 0; background: var(--crt-dk); border: 2px solid var(--phos-line); border-radius: 8px; padding: 12px; height: 260px; overflow: auto;
+        font: 12px/1.5 'IBM Plex Mono', monospace; color: var(--phos); white-space: pre-wrap; }
+  .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; }
+  .box { border: 2px solid var(--phos-line); border-radius: 8px; padding: 6px 12px; }
+  details { border-bottom: 1px solid #1f3b29; padding: 8px 0; }
+  details:last-child { border-bottom: 0; }
+  summary { cursor: pointer; display: flex; gap: 12px; font-size: 13px; }
+  summary .n { flex: 1; word-break: break-all; }
+  details pre { height: auto; max-height: 220px; margin-top: 8px; }
+  .start { align-self: flex-start; min-height: 44px; padding: 0 16px; border: 0; border-radius: 6px; background: var(--ok); color: var(--crt); font-size: 9px; }
+  label.f { font-size: 12px; color: var(--phos-dim); display: flex; align-items: center; gap: 6px; }
+  .empty { color: var(--phos-dim); font-size: 13px; padding: 8px 0; }
 </style>
 </head>
 <body>
-<h1>LLM-dash <small>v__VERSION__ · <span id="upd">-</span></small></h1>
+<div class="wrap">
+  <header>
+    <div>
+      <h1 class="px">LLM-DASH</h1>
+      <p class="sub" id="sub">-</p>
+    </div>
+    <span class="px ver">v__VERSION__ · 16-BIT</span>
+  </header>
 
-<div class="grid">
-  <div class="card"><h2>Agente</h2><div id="agent">-</div></div>
-  <div class="card"><h2>LM Studio</h2><div id="lm">-</div></div>
-  <div class="card"><h2>Runner GitHub</h2><div id="runner">-</div></div>
-  <div class="card"><h2>Container</h2><div id="sys">-</div></div>
-</div>
+  <section class="console" aria-label="Console">
+    <div class="top">
+      <div class="side">
+        <div style="display:flex;align-items:center;gap:8px"><span class="led" id="led" aria-hidden="true"></span><span class="px lbl">POWER</span></div>
+        <span class="small" id="lmping" style="color:var(--grey)">-</span>
+      </div>
+      <div class="slotzone">
+        <div class="slotup" id="slotup"></div>
+        <div class="slot" aria-hidden="true"></div>
+      </div>
+      <div class="side">
+        <span class="px lbl">RESET</span>
+        <button class="hw px" id="updbtn" type="button">UPDATE</button>
+      </div>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:12px">
+      <h2 class="px lbl" style="margin:0;font-size:11px">LIBRERIA CARTUCCE</h2>
+      <div class="shelf" id="shelf"></div>
+    </div>
+  </section>
 
-<div class="card" style="margin-bottom:12px">
-  <h2>aider.log <span class="dim" id="logmeta"></span></h2>
-  <label><input type="checkbox" id="follow" checked> segui la fine</label>
-  <pre id="log">-</pre>
-</div>
+  <section class="tv" aria-label="Schermo">
+    <div class="crt">
+      <div class="row"><span class="px" style="font-size:11px;color:var(--ok)" id="p1">PLAYER 1</span><span class="small dim" id="upd">-</span></div>
 
-<div class="card" style="margin-bottom:12px">
-  <h2>Aggiornamento dashboard</h2>
-  <p>Versione in uso: <span id="commit" class="dim">-</span></p>
-  <button id="updbtn">Aggiorna (git pull + riavvio)</button> <span id="updmsg" class="dim"></span>
-  <details style="margin-top:8px"><summary class="dim">log aggiornamenti</summary><pre id="updlog">-</pre></details>
-</div>
+      <div class="tiles">
+        <div class="tile"><span class="px th">AGENTE</span><div id="agent">-</div></div>
+        <div class="tile"><span class="px th">CARTUCCIA</span><div id="cartinfo">-</div></div>
+        <div class="tile"><span class="px th">RUNNER GITHUB</span><div id="runner">-</div></div>
+        <div class="tile"><span class="px th">CONTAINER</span><div id="sys">-</div></div>
+      </div>
 
-<div class="card">
-  <h2>Storico run (ultime 20)</h2>
-  <div id="hist">-</div>
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <div class="row"><span class="px th" id="logh">AIDER.LOG</span><label class="f"><input type="checkbox" id="follow" checked> segui la fine</label></div>
+        <pre id="log">-</pre>
+      </div>
+
+      <div class="two">
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <span class="px th">HIGH SCORES · STORICO RUN</span>
+          <div class="box" id="hist">-</div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <span class="px th">SALVATAGGIO · AGGIORNAMENTO</span>
+          <div class="tile" style="gap:12px">
+            <span class="small">Versione in uso: <span id="commit">-</span></span>
+            <span class="small" id="updmsg">-</span>
+            <button class="start px" id="startbtn" type="button">PRESS START · GIT PULL</button>
+            <details><summary><span class="n dim">log aggiornamenti</span></summary><pre id="updlog">-</pre></details>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
 </div>
 
 <script>
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const gb = (b) => b == null ? '?' : (b / 1073741824).toFixed(1) + ' GB';
+const gb = (b) => b == null ? '?' : (b / 1073741824).toFixed(1);
 const dur = (s) => { s = Math.round(s); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60); return (h ? h + 'h ' : '') + m + 'm ' + (s % 60) + 's'; };
-const when = (ms) => new Date(ms).toLocaleString('it-IT');
-
+const when = (ms) => new Date(ms).toLocaleString('it-IT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+const bar = (frac) => { const n = Math.max(0, Math.min(10, Math.round(frac * 10))); return '█'.repeat(n) + '░'.repeat(10 - n); };
 async function get(p) { const r = await fetch(p, { cache: 'no-store' }); if (!r.ok) throw new Error(p + ' HTTP ' + r.status); return r.json(); }
+
+// Colori delle cartucce: stabili per nome del modello.
+const PALETTE = [['#3a3940', '#f2a541'], ['#4b5560', '#bfc6cc'], ['#3d5a4a', '#b9e3a8'], ['#5a3d3d', '#f0b8a8'], ['#3d4a6e', '#a8c4f0'], ['#5c5236', '#ead79a']];
+const colors = (id) => { let h = 0; for (const c of id) h = (h * 31 + c.charCodeAt(0)) >>> 0; return PALETTE[h % PALETTE.length]; };
+const CLAUDE = { id: 'claude', cloud: true, name: 'CLAUDE', meta: 'review · fix · via GitHub', body: '#5a4a6e', label: '#e8b4a0' };
+
+let models = [], lmOk = false, selected = null;
+
+function modelMeta(m) {
+  return [m.quant, m.ctx ? 'ctx ' + Math.round((m.loadedCtx || m.ctx) / 1024) + 'k' : null, m.arch].filter(Boolean).join(' · ') || 'LM Studio';
+}
+function cartHTML(m, cls) {
+  const [body, label] = m.cloud ? [m.body, m.label] : colors(m.id);
+  return { body, label, name: esc(m.cloud ? m.name : m.id.toUpperCase()), meta: esc(m.cloud ? m.meta : modelMeta(m)) };
+}
+
+function renderConsole() {
+  const loaded = models.filter((m) => m.state === 'loaded');
+  const inSlot = loaded[0];
+  $('led').className = 'led' + (lmOk ? ' on' : '');
+  if (inSlot) {
+    const c = cartHTML(inSlot);
+    $('slotup').innerHTML = `<div class="cart big" style="background:${c.body}"><div class="label" style="background:${c.label}">
+      <span class="px name">${c.name}</span><span class="meta">${c.meta}${loaded.length > 1 ? ' · +' + (loaded.length - 1) + ' caricati' : ''}</span></div></div>`;
+  } else {
+    $('slotup').innerHTML = `<span class="px insert blink">${lmOk ? 'NESSUN MODELLO CARICATO' : 'LM STUDIO SPENTO'}<br>INSERISCI UNA CARTUCCIA</span>`;
+  }
+  if (!selected || ![...models, CLAUDE].some((m) => m.id === selected)) selected = inSlot ? inSlot.id : null;
+
+  const list = [...models, CLAUDE];
+  $('shelf').innerHTML = list.map((m) => {
+    const c = cartHTML(m);
+    const chip = m.cloud ? 'CLOUD' : m.state === 'loaded' ? 'NELLA CONSOLE' : 'SUL DISCO';
+    return `<button type="button" class="scart${m.state === 'loaded' ? ' loaded' : ''}${m.id === selected ? ' sel' : ''}" data-id="${esc(m.id)}" aria-pressed="${m.id === selected}" style="background:${c.body}">
+      <span class="label" style="background:${c.label}"><span class="px name">${c.name}</span><span class="meta" style="font-weight:400">${c.meta}</span></span>
+      <span class="px chip">${chip}</span></button>`;
+  }).join('') + (lmOk ? '' : '<span class="small" style="color:var(--grey);align-self:center">LM Studio non risponde: lo scaffale mostra solo Claude.</span>');
+  $('shelf').querySelectorAll('.scart').forEach((b) => b.onclick = () => { selected = b.dataset.id; renderConsole(); });
+
+  const sel = list.find((m) => m.id === selected);
+  $('p1').textContent = 'PLAYER 1 · ' + (sel ? (sel.cloud ? sel.name : sel.id.toUpperCase()) : 'NO CARTRIDGE');
+  if (!sel) { $('cartinfo').innerHTML = '<div class="big ko">NESSUNA</div><div class="small">clicca una cartuccia sullo scaffale</div>'; return; }
+  if (sel.cloud) { $('cartinfo').innerHTML = '<div class="big" style="color:#9fc4ff">CLOUD</div><div class="small">Gira nelle GitHub Actions: label claude-review e claude-fix sulle PR.</div>'; return; }
+  const st = sel.state === 'loaded' ? '<div class="big ok">LOADED</div>' : '<div class="big warn">NOT LOADED</div>';
+  $('cartinfo').innerHTML = st + `<div class="small">${esc(sel.id)}</div><div class="small dim">${esc([sel.publisher, sel.arch, sel.quant, sel.ctx ? 'max ctx ' + sel.ctx : null, sel.loadedCtx ? 'ctx caricato ' + sel.loadedCtx : null].filter(Boolean).join(' · '))}</div>`;
+}
 
 async function status() {
   const s = await get('/api/status');
   $('upd').textContent = 'aggiornato ' + new Date(s.now).toLocaleTimeString('it-IT');
+  $('sub').textContent = `Runner ${s.system.hostname} · gli LLM sono cartucce: quella nello slot è il modello caricato in LM Studio`;
 
   $('agent').innerHTML = s.agent.length
-    ? '<div class="mid">Run in corso</div><table>' + s.agent.map((p) => `<tr><td>${p.pid}</td><td>${dur(p.seconds)}</td><td class="dim">${esc(p.cmd)}</td></tr>`).join('') + '</table>'
-    : '<div class="ok">Inattivo</div>';
+    ? '<div class="big warn">RUN IN CORSO</div>' + s.agent.map((p) => `<div class="small">PID ${p.pid} · ${dur(p.seconds)}</div><div class="small dim">${esc(p.cmd)}</div>`).join('')
+    : '<div class="big ok">INATTIVO</div><div class="small dim">nessun processo aider</div>';
 
   const lm = s.lmstudio;
-  $('lm').innerHTML = lm.ok
-    ? `<div class="ok">Raggiungibile (${lm.ms} ms)</div><table>` + lm.models.map((m) => `<tr><td>${esc(m.id)}</td><td class="${m.state === 'loaded' ? 'ok' : 'dim'}">${esc(m.state || '')}</td></tr>`).join('') + '</table>'
-    : `<div class="ko">Non raggiungibile</div><div class="dim">${esc(lm.error)}</div>`;
+  lmOk = lm.ok;
+  models = lm.ok ? lm.models : [];
+  $('lmping').textContent = lm.ok ? `LM Studio ${lm.ms} ms` : 'LM Studio: ' + (lm.error || 'off');
+  renderConsole();
 
   $('runner').innerHTML = s.runner.length
-    ? '<table>' + s.runner.map((u) => `<tr><td class="${u.active === 'active' ? 'ok' : 'ko'}">${esc(u.active)} ${esc(u.sub || '')}</td><td class="dim">${esc(u.unit)}</td></tr>`).join('') + '</table>'
-    : '<div class="ko">Nessun servizio actions.runner trovato</div>';
+    ? s.runner.map((u) => u.unit === 'errore' ? `<div class="big ko">ERRORE</div><div class="small dim">${esc(u.active)}</div>` : `<div class="big ${u.active === 'active' ? 'ok' : 'ko'}">${esc((u.active || '').toUpperCase())}</div><div class="small dim">${esc(u.sub || '')} · ${esc(u.unit)}</div>`).join('')
+    : '<div class="big ko">ASSENTE</div><div class="small dim">nessun servizio actions.runner</div>';
 
-  const y = s.system, memUsed = y.memTotal - y.memFree, diskUsed = y.diskTotal - y.diskFree;
-  $('sys').innerHTML = `<table>
-    <tr><td>Host</td><td>${esc(y.hostname)}</td></tr>
-    <tr><td>Uptime</td><td>${dur(y.uptime)}</td></tr>
-    <tr><td>Load</td><td>${y.load.map((l) => l.toFixed(2)).join(' / ')} <span class="dim">(${y.cpus} CPU)</span></td></tr>
-    <tr><td>RAM</td><td>${gb(memUsed)} / ${gb(y.memTotal)}</td></tr>
-    <tr><td>Disco /</td><td>${gb(diskUsed)} / ${gb(y.diskTotal)}</td></tr></table>`;
+  const y = s.system, mu = y.memTotal - y.memFree, du = y.diskTotal - y.diskFree;
+  $('sys').innerHTML = `<div class="small">CPU ${bar(y.load[0] / y.cpus)} ${y.load[0].toFixed(2)}</div>
+    <div class="small">RAM ${bar(mu / y.memTotal)} ${gb(mu)}/${gb(y.memTotal)} GB</div>
+    <div class="small">HDD ${bar(du / y.diskTotal)} ${gb(du)}/${gb(y.diskTotal)} GB</div>
+    <div class="small dim">uptime ${dur(y.uptime)} · ${y.cpus} CPU</div>`;
 }
 
 async function log() {
   const l = await get('/api/log');
-  $('logmeta').textContent = l.exists ? `· ${(l.size / 1024).toFixed(0)} KB · modificato ${when(l.mtime)}` : '· file assente (nessuna run in corso o già pulito)';
+  $('logh').textContent = l.exists ? `AIDER.LOG · ${(l.size / 1024).toFixed(0)} KB · ${when(l.mtime)}` : 'AIDER.LOG · NESSUNA RUN';
   const pre = $('log');
   pre.textContent = l.text || '-';
   if ($('follow').checked) pre.scrollTop = pre.scrollHeight;
@@ -91,31 +233,34 @@ async function log() {
 
 async function hist() {
   const h = await get('/api/history');
-  if (!h.length) { $('hist').innerHTML = '<span class="dim">Nessuna run in /home/runner/agent-history</span>'; return; }
+  if (!h.length) { $('hist').innerHTML = '<div class="empty">Nessuna run in agent-history</div>'; return; }
   $('hist').innerHTML = h.map((r) => {
     const res = r.result || {};
-    const flag = res.ok === true || res.success === true ? '<span class="ok">ok</span>'
-      : res.ok === false || res.success === false ? '<span class="ko">fallita</span>' : '<span class="dim">?</span>';
-    return `<details><summary>${flag} ${esc(r.name)} <span class="dim">· ${when(r.mtime)}</span></summary>
+    const flag = res.ok === true || res.success === true ? '<span class="ok">OK</span>'
+      : res.ok === false || res.success === false ? '<span class="ko">KO</span>' : '<span class="dim">??</span>';
+    return `<details><summary><b>${flag}</b><span class="n">${esc(r.name)}</span><span class="dim">${when(r.mtime)}</span></summary>
       <pre>${r.result ? esc(JSON.stringify(r.result, null, 2)) : 'result.json assente o non valido'}</pre></details>`;
   }).join('');
 }
 
 async function upd() {
   const u = await get('/api/update');
-  $('commit').textContent = u.commit || 'sconosciuta (nessun aggiornamento ancora fatto dal bottone)';
+  $('commit').textContent = u.commit || 'sconosciuta';
   $('updlog').textContent = u.log || '-';
-  $('updbtn').disabled = u.pending;
-  if (u.pending) $('updmsg').textContent = 'aggiornamento in corso...';
+  const last = (u.log || '').trim().split('\n').reverse().find((l) => /^(OK|ERRORE)/.test(l));
+  $('updmsg').textContent = u.pending ? 'Aggiornamento in corso...' : 'Ultimo esito: ' + (last || '-');
+  $('updbtn').disabled = $('startbtn').disabled = u.pending;
 }
 
-$('updbtn').onclick = async () => {
+async function requestUpdate() {
   if (!confirm('Faccio git pull e riavvio la dashboard?')) return;
-  $('updbtn').disabled = true;
+  $('updbtn').disabled = $('startbtn').disabled = true;
   const r = await fetch('/api/update', { method: 'POST', headers: { 'X-Dash': '1' } });
-  $('updmsg').textContent = r.ok ? 'richiesta inviata, la pagina si ricarica tra poco...' : 'errore ' + r.status;
+  $('updmsg').textContent = r.ok ? 'Richiesta inviata, la pagina si ricarica tra poco...' : 'Errore ' + r.status;
   if (r.ok) setTimeout(() => location.reload(), 8000);
-};
+}
+$('updbtn').onclick = requestUpdate;
+$('startbtn').onclick = requestUpdate;
 
 function loop(fn, ms) { const tick = () => fn().catch((e) => console.error(e)).finally(() => setTimeout(tick, ms)); tick(); }
 loop(status, 5000);

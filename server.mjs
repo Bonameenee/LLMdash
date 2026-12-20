@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// LLM-dash v0.2.0 - dashboard per il runner dell'agente.
+// LLM-dash v0.3.0 - dashboard per il runner dell'agente.
 // Nessuna dipendenza: solo moduli integrati di Node (>= 18).
 import http from 'node:http';
 import fs from 'node:fs/promises';
@@ -9,7 +9,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
-const VERSION = '0.2.0';
+const VERSION = '0.3.0';
 
 const PORT = Number(process.env.DASH_PORT) || 8081;
 const HOST = process.env.DASH_HOST || '0.0.0.0';
@@ -96,8 +96,12 @@ async function lmstudio() {
       const nat = await fetch(API_BASE.replace(/\/v1$/, '/api/v0/models'), { headers, signal: AbortSignal.timeout(3000) });
       if (nat.ok) {
         const nj = await nat.json();
-        const state = Object.fromEntries((nj.data || []).map((m) => [m.id, m.state]));
-        models.forEach((m) => { m.state = state[m.id] || null; });
+        // L'API nativa elenca tutti i modelli scaricati, con stato e dettagli: la usiamo come lista principale.
+        const native = (nj.data || []).filter((m) => m.type !== 'embeddings').map((m) => ({
+          id: m.id, state: m.state || null, arch: m.arch || null, quant: m.quantization || null,
+          ctx: m.max_context_length || null, loadedCtx: m.loaded_context_length || null, publisher: m.publisher || null,
+        }));
+        if (native.length) return { ok: true, ms, models: native };
       }
     } catch { /* opzionale */ }
     return { ok: true, ms, models };
