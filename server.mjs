@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Paddock Dash v0.1.0 - dashboard di sola lettura per il runner dell'agente.
+// LLM-dash v0.2.0 - dashboard per il runner dell'agente.
 // Nessuna dipendenza: solo moduli integrati di Node (>= 18).
 import http from 'node:http';
 import fs from 'node:fs/promises';
@@ -9,7 +9,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 
 const PORT = Number(process.env.DASH_PORT) || 8081;
 const HOST = process.env.DASH_HOST || '0.0.0.0';
@@ -19,6 +19,9 @@ const API_BASE = (process.env.AGENT_API_BASE || 'http://192.168.88.254:1234/v1')
 const API_KEY = process.env.AGENT_API_KEY || '';
 const LOG = process.env.DASH_AIDER_LOG || '/home/runner/actions-runner/_work/_temp/paddock-agent/aider.log';
 const HISTORY = process.env.DASH_HISTORY || '/home/runner/agent-history';
+// Cartella di stato dell'aggiornamento: STATE è di root (sola lettura per noi),
+// STATE/req è scrivibile da runner e contiene solo il file di richiesta.
+const STATE = process.env.DASH_STATE || '/var/lib/llm-dash';
 
 if (!PASS) {
   console.error('DASH_PASS non impostata: mi rifiuto di partire senza password.');
@@ -134,6 +137,17 @@ async function tailLog(maxBytes = 64 * 1024) {
   }
 }
 
+async function updateInfo() {
+  const read = (f) => fs.readFile(`${STATE}/${f}`, 'utf8').catch(() => '');
+  const [log, commit] = await Promise.all([read('update.log'), read('commit')]);
+  const pending = await fs.stat(`${STATE}/req/update-request`).then(() => true, () => false);
+  return { commit: commit.trim(), pending, log: log.split('\n').slice(-40).join('\n') };
+}
+
+async function requestUpdate() {
+  await fs.writeFile(`${STATE}/req/update-request`, `${new Date().toISOString()}\n`);
+}
+
 // ---------- server ----------
 function send(res, code, body, type = 'application/json') {
   res.writeHead(code, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
@@ -145,9 +159,16 @@ http.createServer(async (req, res) => {
     res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="paddock-dash"' });
     return res.end('Autenticazione richiesta');
   }
-  if (req.method !== 'GET') return send(res, 405, { error: 'solo GET' });
   const url = new URL(req.url, 'http://x');
   try {
+    if (url.pathname === '/api/update' && req.method === 'POST') {
+      // Header personalizzato obbligatorio: un altro sito non può inviarlo senza CORS (protezione CSRF).
+      if (req.headers['x-dash'] !== '1') return send(res, 403, { error: 'header mancante' });
+      await requestUpdate();
+      return send(res, 202, { ok: true });
+    }
+    if (req.method !== 'GET') return send(res, 405, { error: 'metodo non ammesso' });
+    if (url.pathname === '/api/update') return send(res, 200, await updateInfo());
     if (url.pathname === '/') return send(res, 200, INDEX.replace('__VERSION__', VERSION), 'text/html');
     if (url.pathname === '/api/status') {
       const [sys, svc, procs, lm] = await Promise.all([system(), runnerService(), agentProcesses(), lmstudio()]);
@@ -159,4 +180,4 @@ http.createServer(async (req, res) => {
   } catch (e) {
     return send(res, 500, { error: e.message });
   }
-}).listen(PORT, HOST, () => console.log(`Paddock Dash v${VERSION} su http://${HOST}:${PORT}`));
+}).listen(PORT, HOST, () => console.log(`LLM-dash v${VERSION} su http://${HOST}:${PORT}`));

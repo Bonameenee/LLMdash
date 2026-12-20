@@ -1,5 +1,5 @@
 [Unit]
-Description=Paddock Dash (dashboard agente)
+Description=LLM-dash (dashboard agente)
 After=network-online.target
 Wants=network-online.target
 

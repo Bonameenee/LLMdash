@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Paddock Dash</title>
+<title>LLM-dash</title>
 <style>
   body { font: 14px/1.4 system-ui, sans-serif; background: #111; color: #ddd; margin: 0; padding: 16px; }
   h1 { font-size: 18px; margin: 0 0 12px; } h1 small { color: #777; font-weight: normal; }
@@ -15,10 +15,11 @@
   pre { background: #0a0a0a; padding: 8px; overflow: auto; max-height: 420px; margin: 0; font-size: 12px; white-space: pre-wrap; }
   details pre { max-height: 240px; }
   label { color: #999; font-size: 12px; }
+  button { background: #2a4; color: #fff; border: 0; border-radius: 4px; padding: 6px 12px; cursor: pointer; } button:disabled { background: #444; cursor: default; }
 </style>
 </head>
 <body>
-<h1>Paddock Dash <small>v__VERSION__ · <span id="upd">-</span></small></h1>
+<h1>LLM-dash <small>v__VERSION__ · <span id="upd">-</span></small></h1>
 
 <div class="grid">
   <div class="card"><h2>Agente</h2><div id="agent">-</div></div>
@@ -31,6 +32,13 @@
   <h2>aider.log <span class="dim" id="logmeta"></span></h2>
   <label><input type="checkbox" id="follow" checked> segui la fine</label>
   <pre id="log">-</pre>
+</div>
+
+<div class="card" style="margin-bottom:12px">
+  <h2>Aggiornamento dashboard</h2>
+  <p>Versione in uso: <span id="commit" class="dim">-</span></p>
+  <button id="updbtn">Aggiorna (git pull + riavvio)</button> <span id="updmsg" class="dim"></span>
+  <details style="margin-top:8px"><summary class="dim">log aggiornamenti</summary><pre id="updlog">-</pre></details>
 </div>
 
 <div class="card">
@@ -93,10 +101,27 @@ async function hist() {
   }).join('');
 }
 
+async function upd() {
+  const u = await get('/api/update');
+  $('commit').textContent = u.commit || 'sconosciuta (nessun aggiornamento ancora fatto dal bottone)';
+  $('updlog').textContent = u.log || '-';
+  $('updbtn').disabled = u.pending;
+  if (u.pending) $('updmsg').textContent = 'aggiornamento in corso...';
+}
+
+$('updbtn').onclick = async () => {
+  if (!confirm('Faccio git pull e riavvio la dashboard?')) return;
+  $('updbtn').disabled = true;
+  const r = await fetch('/api/update', { method: 'POST', headers: { 'X-Dash': '1' } });
+  $('updmsg').textContent = r.ok ? 'richiesta inviata, la pagina si ricarica tra poco...' : 'errore ' + r.status;
+  if (r.ok) setTimeout(() => location.reload(), 8000);
+};
+
 function loop(fn, ms) { const tick = () => fn().catch((e) => console.error(e)).finally(() => setTimeout(tick, ms)); tick(); }
 loop(status, 5000);
 loop(log, 3000);
 loop(hist, 30000);
+loop(upd, 5000);
 </script>
 </body>
 </html>

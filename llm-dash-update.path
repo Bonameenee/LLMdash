@@ -1,0 +1,9 @@
+[Unit]
+Description=LLM-dash: sorveglia la richiesta di aggiornamento
+
+[Path]
+PathExists=/var/lib/llm-dash/req/update-request
+Unit=llm-dash-update.service
+
+[Install]
+WantedBy=paths.target
