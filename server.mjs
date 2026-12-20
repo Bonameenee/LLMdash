@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// LLM-dash v0.6.0 - dashboard per il runner dell'agente.
+// LLM-dash v0.6.1 - dashboard per il runner dell'agente.
 // Nessuna dipendenza: solo moduli integrati di Node (>= 18).
 import http from 'node:http';
 import fs from 'node:fs/promises';
@@ -9,7 +9,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
-const VERSION = '0.6.0';
+const VERSION = '0.6.1';
 
 const PORT = Number(process.env.DASH_PORT) || 8081;
 const HOST = process.env.DASH_HOST || '0.0.0.0';
@@ -91,29 +91,35 @@ async function agentProcesses() {
   }
 }
 
+// LM Studio viene interrogato al massimo una volta ogni 30 s, qualunque sia il numero di schede aperte,
+// con una sola richiesta (API nativa); /v1/models solo se quella non risponde.
+const LM_TTL = Number(process.env.DASH_LM_TTL || 30) * 1000;
+let lmCache = null, lmPending = null;
 async function lmstudio() {
+  if (lmCache && Date.now() - lmCache.at < LM_TTL) return lmCache.data;
+  if (!lmPending) lmPending = lmstudioFetch().then((data) => { lmCache = { at: Date.now(), data }; return data; }).finally(() => { lmPending = null; });
+  return lmPending;
+}
+async function lmstudioFetch() {
   const headers = API_KEY ? { Authorization: `Bearer ${API_KEY}` } : {};
   const t0 = Date.now();
+  try {
+    const nat = await fetch(API_BASE.replace(/\/v1$/, '/api/v0/models'), { headers, signal: AbortSignal.timeout(4000) });
+    if (nat.ok) {
+      const nj = await nat.json();
+      const models = (nj.data || []).filter((m) => m.type !== 'embeddings').map((m) => ({
+        id: m.id, state: m.state || null, arch: m.arch || null, quant: m.quantization || null,
+        ctx: m.max_context_length || null, loadedCtx: m.loaded_context_length || null, publisher: m.publisher || null,
+      }));
+      return { ok: true, ms: Date.now() - t0, models };
+    }
+  } catch { /* si prova /v1/models */ }
   try {
     const r = await fetch(`${API_BASE}/models`, { headers, signal: AbortSignal.timeout(4000) });
     const ms = Date.now() - t0;
     if (!r.ok) return { ok: false, ms, error: `HTTP ${r.status}` };
     const j = await r.json();
-    const models = (j.data || []).map((m) => ({ id: m.id }));
-    // API nativa di LM Studio: dice anche quali modelli sono caricati in memoria
-    try {
-      const nat = await fetch(API_BASE.replace(/\/v1$/, '/api/v0/models'), { headers, signal: AbortSignal.timeout(3000) });
-      if (nat.ok) {
-        const nj = await nat.json();
-        // L'API nativa elenca tutti i modelli scaricati, con stato e dettagli: la usiamo come lista principale.
-        const native = (nj.data || []).filter((m) => m.type !== 'embeddings').map((m) => ({
-          id: m.id, state: m.state || null, arch: m.arch || null, quant: m.quantization || null,
-          ctx: m.max_context_length || null, loadedCtx: m.loaded_context_length || null, publisher: m.publisher || null,
-        }));
-        if (native.length) return { ok: true, ms, models: native };
-      }
-    } catch { /* opzionale */ }
-    return { ok: true, ms, models };
+    return { ok: true, ms, models: (j.data || []).map((m) => ({ id: m.id })) };
   } catch (e) {
     return { ok: false, ms: Date.now() - t0, error: e.name === 'TimeoutError' ? 'timeout 4s' : e.message };
   }
