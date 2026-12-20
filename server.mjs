@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// LLM-dash v0.3.0 - dashboard per il runner dell'agente.
+// LLM-dash v0.4.0 - dashboard per il runner dell'agente.
 // Nessuna dipendenza: solo moduli integrati di Node (>= 18).
 import http from 'node:http';
 import fs from 'node:fs/promises';
@@ -9,7 +9,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
-const VERSION = '0.3.0';
+const VERSION = '0.4.0';
 
 const PORT = Number(process.env.DASH_PORT) || 8081;
 const HOST = process.env.DASH_HOST || '0.0.0.0';
@@ -22,6 +22,12 @@ const HISTORY = process.env.DASH_HISTORY || '/home/runner/agent-history';
 // Cartella di stato dell'aggiornamento: STATE è di root (sola lettura per noi),
 // STATE/req è scrivibile da runner e contiene solo il file di richiesta.
 const STATE = process.env.DASH_STATE || '/var/lib/llm-dash';
+// Progetti selezionabili (owner/repo, separati da virgola) e token GitHub fine-grained con solo Issues in scrittura.
+const REPOS = (process.env.DASH_REPOS || 'Bonameenee/paddock-draft').split(',').map((r) => r.trim()).filter(Boolean);
+const GH_TOKEN = process.env.GITHUB_TOKEN || '';
+const GH_API = process.env.GITHUB_API || 'https://api.github.com';
+// Le uniche label che la dashboard può mettere o togliere.
+const LABELS = ['agent'];
 
 if (!PASS) {
   console.error('DASH_PASS non impostata: mi rifiuto di partire senza password.');
@@ -152,6 +158,66 @@ async function requestUpdate() {
   await fs.writeFile(`${STATE}/req/update-request`, `${new Date().toISOString()}\n`);
 }
 
+// ---------- GitHub ----------
+async function gh(path, opts = {}) {
+  if (!GH_TOKEN) throw new Error('GITHUB_TOKEN non impostato');
+  const r = await fetch(`${GH_API}${path}`, {
+    ...opts,
+    headers: {
+      Authorization: `Bearer ${GH_TOKEN}`, Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'llm-dash', ...(opts.body ? { 'Content-Type': 'application/json' } : {}),
+    },
+    signal: AbortSignal.timeout(10000),
+  });
+  if (r.status === 204) return null;
+  const j = await r.json().catch(() => null);
+  if (!r.ok) throw new Error(`GitHub ${r.status}: ${j?.message || 'errore'}`);
+  return j;
+}
+
+const issueCache = new Map(); // repo -> { at, data }
+async function issues(repo, force = false) {
+  const c = issueCache.get(repo);
+  if (!force && c && Date.now() - c.at < 30000) return c.data;
+  const all = [];
+  for (let page = 1; page <= 5; page++) {
+    const batch = await gh(`/repos/${repo}/issues?state=open&per_page=100&page=${page}`);
+    all.push(...batch);
+    if (batch.length < 100) break;
+  }
+  const data = all.filter((i) => !i.pull_request).map((i) => ({
+    number: i.number, title: i.title, url: i.html_url, updated: i.updated_at,
+    labels: i.labels.map((l) => (typeof l === 'string' ? l : l.name)),
+  }));
+  issueCache.set(repo, { at: Date.now(), data });
+  return data;
+}
+
+// action: add | remove | restart (togli e rimetti: il workflow parte solo sull'evento "labeled")
+async function setLabel(repo, number, label, action) {
+  const base = `/repos/${repo}/issues/${number}/labels`;
+  if (action !== 'remove') {
+    const issue = await gh(`/repos/${repo}/issues/${number}`);
+    const names = issue.labels.map((l) => (typeof l === 'string' ? l : l.name));
+    if (issue.pull_request) throw new Error('è una PR, non una issue');
+    if (issue.state !== 'open') throw new Error('issue chiusa');
+    if (names.includes('protected')) throw new Error('issue protected: non è per l\'agente');
+  }
+  if (action === 'remove' || action === 'restart') {
+    await gh(`${base}/${encodeURIComponent(label)}`, { method: 'DELETE' }).catch((e) => { if (!/404/.test(e.message)) throw e; });
+  }
+  if (action === 'add' || action === 'restart') {
+    await gh(base, { method: 'POST', body: JSON.stringify({ labels: [label] }) });
+  }
+  issueCache.delete(repo);
+}
+
+async function readJson(req, max = 4096) {
+  let body = '';
+  for await (const chunk of req) { body += chunk; if (body.length > max) throw new Error('richiesta troppo grande'); }
+  return JSON.parse(body || '{}');
+}
+
 // ---------- server ----------
 function send(res, code, body, type = 'application/json') {
   res.writeHead(code, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
@@ -171,7 +237,24 @@ http.createServer(async (req, res) => {
       await requestUpdate();
       return send(res, 202, { ok: true });
     }
+    if (url.pathname === '/api/label' && req.method === 'POST') {
+      if (req.headers['x-dash'] !== '1') return send(res, 403, { error: 'header mancante' });
+      const { repo, number, label, action } = await readJson(req);
+      if (!REPOS.includes(repo)) return send(res, 400, { error: 'progetto non in DASH_REPOS' });
+      if (!Number.isInteger(number) || number < 1) return send(res, 400, { error: 'numero issue non valido' });
+      if (!LABELS.includes(label)) return send(res, 400, { error: 'label non ammessa' });
+      if (!['add', 'remove', 'restart'].includes(action)) return send(res, 400, { error: 'azione non valida' });
+      try { await setLabel(repo, number, label, action); } catch (e) { return send(res, 409, { error: e.message }); }
+      return send(res, 200, { ok: true });
+    }
     if (req.method !== 'GET') return send(res, 405, { error: 'metodo non ammesso' });
+    if (url.pathname === '/api/projects') return send(res, 200, { repos: REPOS, token: !!GH_TOKEN });
+    if (url.pathname === '/api/issues') {
+      const repo = url.searchParams.get('repo');
+      if (!REPOS.includes(repo)) return send(res, 400, { error: 'progetto non in DASH_REPOS' });
+      try { return send(res, 200, await issues(repo, url.searchParams.get('force') === '1')); }
+      catch (e) { return send(res, 502, { error: e.message }); }
+    }
     if (url.pathname === '/api/update') return send(res, 200, await updateInfo());
     if (url.pathname === '/') return send(res, 200, INDEX.replace('__VERSION__', VERSION), 'text/html');
     if (url.pathname === '/api/status') {

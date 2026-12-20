@@ -74,6 +74,25 @@
   .start { align-self: flex-start; min-height: 44px; padding: 0 16px; border: 0; border-radius: 6px; background: var(--ok); color: var(--crt); font-size: 9px; }
   label.f { font-size: 12px; color: var(--phos-dim); display: flex; align-items: center; gap: 6px; }
   .empty { color: var(--phos-dim); font-size: 13px; padding: 8px 0; }
+
+  /* selezione livello */
+  .levels { background: #3a3940; border-radius: 22px; padding: 22px; display: flex; flex-direction: column; gap: 16px; box-shadow: 0 8px 0 #15141a; color: #ece9e2; }
+  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+  .bar select, .bar input[type=search] { font: inherit; font-size: 13px; background: #24232b; color: #ece9e2; border: 2px solid #55525c; border-radius: 6px; padding: 8px 10px; min-height: 40px; }
+  .bar label { font-size: 12px; color: #c9c6d2; display: flex; align-items: center; gap: 6px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+  .lvl { background: #24232b; border: 2px solid #55525c; border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .lvl.on { border-color: var(--amber); }
+  .lvl.lock { opacity: .7; }
+  .lvl .t { font-size: 13px; line-height: 1.4; word-break: break-word; }
+  .lvl .t a { color: #ece9e2; text-decoration: none; } .lvl .t a:hover { text-decoration: underline; }
+  .tags { display: flex; flex-wrap: wrap; gap: 4px; }
+  .tag { font-size: 11px; padding: 2px 6px; border-radius: 3px; background: #55525c; color: #ece9e2; }
+  .tag.agent { background: var(--amber); color: #1a1920; } .tag.protected { background: var(--ko); color: #1a1920; }
+  .acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; }
+  .act { min-height: 36px; padding: 0 12px; border: 0; border-radius: 6px; font-size: 8px; background: var(--ok); color: var(--crt); }
+  .act.alt { background: #8d8996; color: #fff; }
+  .note { font-size: 12px; color: #c9c6d2; }
 </style>
 </head>
 <body>
@@ -105,6 +124,20 @@
       <h2 class="px lbl" style="margin:0;font-size:11px">LIBRERIA CARTUCCE</h2>
       <div class="shelf" id="shelf"></div>
     </div>
+  </section>
+
+
+  <section class="levels" aria-label="Selezione livello">
+    <div class="bar">
+      <h2 class="px" style="margin:0;font-size:11px;color:var(--amber)">SELEZIONE LIVELLO</h2>
+      <select id="repo" aria-label="Progetto"></select>
+      <select id="mile" aria-label="Tappa"><option value="">tutte le tappe</option></select>
+      <input type="search" id="q" placeholder="cerca PD-021, titolo..." aria-label="Cerca issue">
+      <label><input type="checkbox" id="onlyroad" checked> solo roadmap</label>
+      <button class="act alt px" id="reload" type="button">RICARICA</button>
+    </div>
+    <div class="note" id="lvlmsg">-</div>
+    <div class="grid" id="issues"></div>
   </section>
 
   <section class="tv" aria-label="Schermo">
@@ -261,6 +294,68 @@ async function requestUpdate() {
 }
 $('updbtn').onclick = requestUpdate;
 $('startbtn').onclick = requestUpdate;
+
+
+// ---------- selezione livello (issue) ----------
+let repos = [], issueList = [], busy = false;
+async function loadProjects() {
+  const p = await get('/api/projects');
+  repos = p.repos;
+  const saved = (() => { try { return localStorage.getItem('llmdash-repo'); } catch { return null; } })();
+  $('repo').innerHTML = repos.map((r) => `<option value="${esc(r)}">${esc(r.split('/')[1])}</option>`).join('');
+  if (saved && repos.includes(saved)) $('repo').value = saved;
+  if (!p.token) { $('lvlmsg').textContent = 'GITHUB_TOKEN non impostato nel file env: posso solo mostrare, non etichettare.'; }
+  await loadIssues();
+}
+async function loadIssues(force) {
+  const repo = $('repo').value;
+  if (!repo) return;
+  try {
+    issueList = await get('/api/issues?repo=' + encodeURIComponent(repo) + (force ? '&force=1' : ''));
+    const miles = [...new Set(issueList.flatMap((i) => i.labels.filter((l) => /^M\d+$/.test(l))))].sort();
+    const cur = $('mile').value;
+    $('mile').innerHTML = '<option value="">tutte le tappe</option>' + miles.map((m) => `<option${m === cur ? ' selected' : ''}>${m}</option>`).join('');
+    renderIssues();
+  } catch (e) { $('lvlmsg').textContent = 'Errore: ' + e.message; $('issues').innerHTML = ''; }
+}
+function renderIssues() {
+  const q = $('q').value.trim().toLowerCase(), mile = $('mile').value, road = $('onlyroad').checked;
+  const list = issueList.filter((i) => (!road || i.labels.includes('roadmap')) && (!mile || i.labels.includes(mile))
+    && (!q || i.title.toLowerCase().includes(q) || String(i.number) === q.replace('#', '')))
+    .sort((a, b) => a.title.localeCompare(b.title, 'it', { numeric: true }));
+  const running = issueList.filter((i) => i.labels.includes('agent')).length;
+  if (!busy) $('lvlmsg').textContent = `${list.length} issue aperte su ${issueList.length} · ${running} con label agent · una run alla volta, le altre restano in coda`;
+  $('issues').innerHTML = list.length ? list.map((i) => {
+    const has = i.labels.includes('agent'), prot = i.labels.includes('protected');
+    const tags = i.labels.filter((l) => l !== 'roadmap').map((l) => `<span class="tag ${l === 'agent' ? 'agent' : l === 'protected' ? 'protected' : ''}">${esc(l)}</span>`).join('');
+    const acts = prot ? '<span class="note">Protected: da fare con Claude o a mano</span>'
+      : has ? `<button class="act px" data-n="${i.number}" data-a="restart" type="button">RILANCIA</button><button class="act alt px" data-n="${i.number}" data-a="remove" type="button">TOGLI LABEL</button>`
+      : `<button class="act px" data-n="${i.number}" data-a="add" type="button">AVVIA AGENTE</button>`;
+    return `<div class="lvl${has ? ' on' : ''}${prot ? ' lock' : ''}"><span class="t"><a href="${esc(i.url)}" target="_blank" rel="noopener">#${i.number} ${esc(i.title)}</a></span>
+      <div class="tags">${tags}</div><div class="acts">${acts}</div></div>`;
+  }).join('') : '<span class="note">Nessuna issue con questi filtri.</span>';
+  $('issues').querySelectorAll('.act[data-a]').forEach((b) => b.onclick = () => label(+b.dataset.n, b.dataset.a));
+}
+async function label(number, action) {
+  const i = issueList.find((x) => x.number === number);
+  const what = { add: 'Metto la label agent e parte l\'agente', restart: 'Tolgo e rimetto la label agent: l\'agente riparte', remove: 'Tolgo la label agent' }[action];
+  if (!confirm(`${what} su #${number} ${i ? i.title : ''}?`)) return;
+  busy = true; $('lvlmsg').textContent = 'Parlo con GitHub...';
+  document.querySelectorAll('.act[data-a]').forEach((b) => b.disabled = true);
+  try {
+    const r = await fetch('/api/label', { method: 'POST', headers: { 'X-Dash': '1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repo: $('repo').value, number, label: 'agent', action }) });
+    const j = await r.json().catch(() => ({}));
+    busy = false;
+    await loadIssues(true);
+    $('lvlmsg').textContent = r.ok ? `Fatto su #${number}. Segui la run nello schermo qui sotto o in Actions.` : 'Errore: ' + (j.error || r.status);
+  } catch (e) { busy = false; $('lvlmsg').textContent = 'Errore: ' + e.message; renderIssues(); }
+}
+$('repo').onchange = () => { try { localStorage.setItem('llmdash-repo', $('repo').value); } catch {} $('mile').value = ''; loadIssues(); };
+$('mile').onchange = renderIssues; $('q').oninput = renderIssues; $('onlyroad').onchange = renderIssues;
+$('reload').onclick = () => loadIssues(true);
+loadProjects().catch((e) => { $('lvlmsg').textContent = 'Errore: ' + e.message; });
+setInterval(() => { if (!busy) loadIssues().catch(() => {}); }, 60000);
 
 function loop(fn, ms) { const tick = () => fn().catch((e) => console.error(e)).finally(() => setTimeout(tick, ms)); tick(); }
 loop(status, 5000);

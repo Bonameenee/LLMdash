@@ -4,8 +4,9 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-User=runner
-Group=runner
+User=llm-dash
+Group=llm-dash
+SupplementaryGroups=runner
 EnvironmentFile=/etc/paddock-dash.env
 ExecStart=/usr/bin/node /opt/paddock-dash/server.mjs
 Restart=on-failure
